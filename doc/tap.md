@@ -17,6 +17,7 @@ and `ChiakiTap::Init()` in `main.cpp`.
 |----------|---------|
 | `CHIAKI_TAP_SOCK` | Socket path to listen on. Unset or empty: the tap is off and every hook returns at once. |
 | `CHIAKI_TAP_FPS` | Periodic frames per second, 0 to 240 (decimals allowed). Default 4. `0` sends only post-input frames. |
+| `CHIAKI_TAP_FRAMES` | `0`: input only. No frames are sent, referenced or converted, so the tap costs the stream nothing beyond a short lock per input change. `1` or unset: frames as `CHIAKI_TAP_FPS` says. |
 
 Environment variables only reach chiaki-ng when you start it from a shell, not
 from the Dock or Finder:
@@ -32,6 +33,18 @@ open -a chiaki-ng --env CHIAKI_TAP_SOCK=/tmp/chiaki-tap.sock
 ```
 
 `/tmp/chiaki-tap.sock` is the path autodice dials by default (`-tapsock`).
+
+For a client that only needs the controller, such as one that follows along
+with what you press:
+
+```bash
+CHIAKI_TAP_SOCK=/tmp/chiaki-tap.sock CHIAKI_TAP_FRAMES=0 /Applications/chiaki-ng.app/Contents/MacOS/chiaki
+```
+
+The tap only sees input during a Remote Play session, because chiaki-ng only
+gets the controller while it is forwarding it to the console. The console
+still streams video to chiaki-ng then; input-only mode just keeps it off the
+socket.
 
 The tap needs libswscale and POSIX sockets. A build without them (Windows,
 or an FFmpeg configured with `--disable-all` and no swscale) compiles the tap
@@ -59,14 +72,15 @@ out. Setting `CHIAKI_TAP_SOCK` there only logs a warning.
     reading and is disconnected. So is one that lets 16384 inputs pile up.
     A client therefore sees a gap in inputs only as a disconnect, never
     silently.
-* **Which frames.** The worker sends a reference to the latest decoded frame
-  `CHIAKI_TAP_FPS` times per second. It also sends the first frame decoded at
-  least 150 ms after each input change; those frames carry flag bit 0. One
-  frame can be both, and is sent once. Frames are converted at their native
-  size. VideoToolbox (and other hardware) frames are first copied to memory
-  with `av_hwframe_transfer_data`, then converted with swscale. The colour
-  matrix follows the frame's tags; untagged HD frames are treated as BT.709.
-  HDR (10-bit) streams are converted without tone mapping.
+* **Which frames.** None with `CHIAKI_TAP_FRAMES=0`. Otherwise the worker
+  sends a reference to the latest decoded frame `CHIAKI_TAP_FPS` times per
+  second. It also sends the first frame decoded at least 150 ms after each
+  input change; those frames carry flag bit 0. One frame can be both, and is
+  sent once. Frames are converted at their native size. VideoToolbox (and
+  other hardware) frames are first copied to memory with
+  `av_hwframe_transfer_data`, then converted with swscale. The colour matrix
+  follows the frame's tags; untagged HD frames are treated as BT.709. HDR
+  (10-bit) streams are converted without tone mapping.
 * **Which inputs.** An INPUT message is sent right before chiaki-ng hands the
   merged controller state to the session. It is the state after input
   blocking, every controller, the keyboard and touch are combined. It goes out
@@ -90,7 +104,7 @@ integers are little-endian.
 
 | Type | Name | Payload |
 |-----:|------|---------|
-| 1 | HELLO | JSON `{"version":1,"chiaki":"<version>"}`. Always the first message on a connection. |
+| 1 | HELLO | JSON `{"version":1,"chiaki":"<version>","frames":true}`. Always the first message on a connection. `frames` is `false` in input-only mode (`CHIAKI_TAP_FRAMES=0`); older builds leave it out. |
 | 2 | INPUT | 16 bytes, see below |
 | 3 | FRAME | 16-byte frame header, then `stride * height` bytes of pixels |
 | 4 | SESSION | JSON `{"event":"started"\|"stopped","width":W,"height":H}` |

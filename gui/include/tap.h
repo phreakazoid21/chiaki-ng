@@ -11,6 +11,7 @@ struct AVFrame;
  * Frame/input tap (doc/tap.md). When chiaki-ng is started with CHIAKI_TAP_SOCK
  * set to a socket path, it serves sampled decoded frames and the controller
  * input sent to the console to one local client over a Unix socket.
+ * CHIAKI_TAP_FRAMES=0 serves the input alone.
  *
  * Without CHIAKI_TAP_SOCK every function returns at once, and with no client
  * connected no frame is copied or converted. The calls never wait on the

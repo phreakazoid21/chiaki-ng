@@ -244,7 +244,7 @@ class TapServer
 			uint16_t flags;
 		};
 
-		TapServer(std::string path, double fps);
+		TapServer(std::string path, double fps, bool send_frames);
 		bool Listen();
 		void AcceptLoop();
 		void WorkerLoop();
@@ -257,6 +257,7 @@ class TapServer
 
 		const std::string path;
 		const int64_t sample_period_ns; // 0: no periodic frames, only post-input ones
+		const bool send_frames; // false: inputs and session events only (CHIAKI_TAP_FRAMES=0)
 		int listen_fd = -1;
 
 		// Producers check this before doing any work for a frame.
@@ -287,9 +288,10 @@ class TapServer
 		bool logged_convert_failure = false;
 };
 
-TapServer::TapServer(std::string path, double fps)
+TapServer::TapServer(std::string path, double fps, bool send_frames)
 	: path(std::move(path)),
-	sample_period_ns(fps > 0 ? int64_t(1e9 / fps) : 0)
+	sample_period_ns(fps > 0 ? int64_t(1e9 / fps) : 0),
+	send_frames(send_frames)
 {
 	sw_frame = av_frame_alloc();
 }
@@ -311,7 +313,13 @@ TapServer *TapServer::Get()
 			else
 				qCWarning(chiakiTap) << "Ignoring CHIAKI_TAP_FPS" << fps_str << "(want 0 to 240), using" << kDefaultFps;
 		}
-		auto *t = new TapServer(path.toStdString(), fps);
+		bool send_frames = true;
+		const QByteArray frames_str = qgetenv("CHIAKI_TAP_FRAMES");
+		if(frames_str == "0")
+			send_frames = false;
+		else if(!frames_str.isEmpty() && frames_str != "1")
+			qCWarning(chiakiTap) << "Ignoring CHIAKI_TAP_FRAMES" << frames_str << "(want 0 or 1), sending frames";
+		auto *t = new TapServer(path.toStdString(), fps, send_frames);
 		if(!t->Listen())
 		{
 			delete t;
@@ -320,7 +328,10 @@ TapServer *TapServer::Get()
 		// The server lives as long as the process, so its threads are detached.
 		std::thread(&TapServer::AcceptLoop, t).detach();
 		std::thread(&TapServer::WorkerLoop, t).detach();
-		qCInfo(chiakiTap) << "Serving frames and input on" << path << "-" << fps << "frames/s plus one after each input change";
+		if(send_frames)
+			qCInfo(chiakiTap) << "Serving frames and input on" << path << "-" << fps << "frames/s plus one after each input change";
+		else
+			qCInfo(chiakiTap) << "Serving input only on" << path << "(CHIAKI_TAP_FRAMES=0)";
 		return t;
 	}();
 	return server;
@@ -479,7 +490,8 @@ void TapServer::Adopt(int fd)
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
 	// HELLO goes out before the producers start queueing for this client.
-	const std::string hello = std::string("{\"version\":1,\"chiaki\":\"") + CHIAKI_VERSION + "\"}";
+	const std::string hello = std::string("{\"version\":1,\"chiaki\":\"") + CHIAKI_VERSION
+		+ "\",\"frames\":" + (send_frames ? "true" : "false") + "}";
 	if(!SendAll(fd, Message(kTypeHello, NowNs(CLOCK_REALTIME), hello.data(), hello.size())))
 	{
 		qCInfo(chiakiTap) << "Client left before HELLO:" << strerror(errno);
@@ -554,6 +566,8 @@ void TapServer::OfferInput(const ChiakiControllerState &state)
 	Put16(p + 12, uint16_t(in.ry));
 	Put16(p + 14, 0);
 	EnqueueControlLocked(Message(kTypeInput, NowNs(CLOCK_REALTIME), p, sizeof(p)));
+	if(!send_frames)
+		return;
 
 	// The first frame decoded 150 ms from now shows what this input did.
 	const int64_t deadline = NowNs(CLOCK_MONOTONIC) + kPostInputDelayNs;
@@ -565,7 +579,7 @@ void TapServer::OfferInput(const ChiakiControllerState &state)
 
 void TapServer::OfferFrame(const AVFrame *frame)
 {
-	if(!frame || !connected.load(std::memory_order_relaxed))
+	if(!send_frames || !frame || !connected.load(std::memory_order_relaxed))
 		return;
 	const int64_t now = NowNs(CLOCK_MONOTONIC);
 	const int64_t ts = NowNs(CLOCK_REALTIME);
